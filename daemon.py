@@ -701,6 +701,9 @@ def handle_rate_limit_error(tool: str, error: dict) -> bool:
     if success:
         mark_continued(tool, session_id, turn_id, wait_seconds)
         logger.info(f"{tool.capitalize()}: auto-continue completed for session '{session_name}'")
+    else:
+        logger.error(f"{tool.capitalize()}: FAILED to resume session '{session_name}' ({session_id[:12]}...)")
+        logger.error(f"{tool.capitalize()}: Manual intervention may be required - please resume session manually")
     
     return success
 
