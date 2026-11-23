@@ -42,6 +42,7 @@ from typing import Optional
 CODEX_HOME = Path.home() / ".codex"
 CODEX_THREAD_HISTORY_DB = CODEX_HOME / "thread_history_1.sqlite"
 CODEX_STATE_DB = CODEX_HOME / "state_5.sqlite"
+CODEX_PENDING_FILE = Path.home() / ".local" / "state" / "codex-auto-continue-pending.json"
 
 # OpenCode paths
 OPENCODE_HOME = Path.home() / ".local" / "share" / "opencode"
@@ -58,10 +59,16 @@ STATE_FILE = Path.home() / ".local" / "state" / "auto-continue-daemon.json"
 DEFAULT_POLL_INTERVAL = 30  # seconds
 DEFAULT_WAIT_MINUTES = 60
 MAX_CONSECUTIVE_WAITS = 10  # safety limit
-MAX_WAIT_SECONDS = 2 * 60 * 60  # 2 hours absolute max
+MAX_WAIT_SECONDS = 26 * 60 * 60  # 26 hours absolute max
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+# Message template sent when a Codex session is resumed
+CODEX_CONTINUE_MESSAGE = (
+    "Limit się zresetował. Kontynuuj poprzedne polecenie z tego miejsca, "
+    "w którym przerwano. Nie powtarzaj już zrobionej pracy."
+)
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -279,29 +286,91 @@ def get_codex_thread_name(thread_id: str) -> str:
 
 
 def resume_codex_session(thread_id: str) -> bool:
-    """Resume a Codex session via `codex queue --resume`."""
-    cmd = [
-        "codex", "queue",
-        "--thread", thread_id,
-        "--message", "continue where you left off",
-        "--resume",
-    ]
-    logger.info(f"Codex: queueing continue for thread {thread_id[:8]}...")
-    
+    """
+    Resume a Codex session via the app-server WebSocket.
+
+    Uses `codex_resume.start_turn()`:
+    1. thread/resume — load thread history from disk
+    2. turn/start — submit "continue" turn
+
+    This works for threads in "failed" state (rate-limit exceeded),
+    unlike `codex queue --resume`.
+    """
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if result.returncode == 0:
-            logger.info("Codex: successfully queued continue message")
-            return True
-        else:
-            logger.error(f"Codex: queue failed (exit {result.returncode}): {result.stderr}")
-            return False
-    except subprocess.TimeoutExpired:
-        logger.error("Codex: queue command timed out")
+        sys.path.insert(0, str(Path(__file__).parent))
+        from codex_resume import start_turn
+
+        result = start_turn(thread_id, CODEX_CONTINUE_MESSAGE, timeout=120)
+        turn_id = result.get("turn", {}).get("id", "?")
+        logger.info(f"Codex: turn started: turn_id={turn_id[:16]}, thread={thread_id[:8]}...")
+        return True
+    except Exception as e:
+        logger.error(f"Codex: resume failed: {e}")
         return False
-    except FileNotFoundError:
-        logger.error("'codex' not found in PATH")
-        return False
+
+
+# ---------------------------------------------------------------------------
+# Pending resumes (survive daemon restarts)
+# ---------------------------------------------------------------------------
+
+
+def load_pending_resumes() -> list[dict]:
+    """Load persisted pending resume entries."""
+    if not CODEX_PENDING_FILE.exists():
+        return []
+    try:
+        return json.loads(CODEX_PENDING_FILE.read_text())
+    except (json.JSONDecodeError, IOError) as e:
+        logger.warning(f"Failed to load pending resumes: {e}")
+        return []
+
+
+def save_pending_resumes(pending: list[dict]) -> None:
+    try:
+        CODEX_PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CODEX_PENDING_FILE.write_text(json.dumps(pending, indent=2))
+    except IOError as e:
+        logger.error(f"Failed to save pending resumes: {e}")
+
+
+def add_pending_resume(session_id: str, reset_at: float) -> None:
+    """Add or update a pending resume entry."""
+    pending = load_pending_resumes()
+    pending = [p for p in pending if p["session_id"] != session_id]
+    pending.append({
+        "session_id": session_id,
+        "resume_at": reset_at,
+        "added_at": datetime.now().isoformat(),
+    })
+    save_pending_resumes(pending)
+
+
+def remove_pending_resume(session_id: str) -> None:
+    pending = load_pending_resumes()
+    pending = [p for p in pending if p["session_id"] != session_id]
+    save_pending_resumes(pending)
+
+
+def process_pending_resumes() -> list[dict]:
+    """Check pending resumes — return ones that are ready."""
+    now = time.time()
+    ready = []
+    for p in load_pending_resumes():
+        if p.get("resume_at", 0) <= now:
+            ready.append(p)
+            remove_pending_resume(p["session_id"])
+    return ready
+
+
+def get_reset_at_from_api() -> Optional[float]:
+    """Query Codex app-server for the current primary window reset timestamp."""
+    try:
+        sys.path.insert(0, str(Path(__file__).parent))
+        from codex_resume import get_primary_reset_at
+        return get_primary_reset_at()
+    except Exception as e:
+        logger.debug(f"Could not query reset_at from app-server: {e}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -720,11 +789,18 @@ def main_loop(poll_interval: int) -> None:
     logger.info(f"Monitoring OpenCode: {OPENCODE_LOG_FILE}")
     logger.info(f"Monitoring Claude: {CLAUDE_PROJECTS_DIR}")
     logger.info(f"State file: {STATE_FILE}")
+    logger.info(f"Pending resumes file: {CODEX_PENDING_FILE}")
 
     consecutive_waits = 0
 
     while True:
         try:
+            # Process pending resumes from previous sessions (e.g., after restart)
+            for ready in process_pending_resumes():
+                logger.info(f"Codex: processing pending resume: {ready['session_id'][:8]}...")
+                if resume_codex_session(ready["session_id"]):
+                    mark_continued("codex", ready["session_id"], "pending-resume", 3600)
+
             # Check Codex
             codex_errors = get_codex_rate_limit_errors()
             if codex_errors:
