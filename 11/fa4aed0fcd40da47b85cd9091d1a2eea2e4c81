@@ -1,0 +1,16 @@
+codex_resume.py
+  h_1be3d917dfb493 1-262
+daemon.py
+  h_1be3d917dfb493 45,62,67-72,289-298,300-308,312-375,792,798-803
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "11fa4aed0fcd40da47b85cd9091d1a2eea2e4c81",
+  "prompts": {},
+  "humans": {
+    "h_1be3d917dfb493": {
+      "author": "Wojciech Maciejak <4128525+wmaciejak@users.noreply.github.com>"
+    }
+  }
+}
