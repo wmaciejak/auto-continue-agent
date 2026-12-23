@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.7+-blue.svg" alt="Python 3.7+"/>
+  <img src="https://img.shields.io/badge/python-3.9+-blue.svg" alt="Python 3.9+"/>
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"/>
   <img src="https://img.shields.io/badge/status-active-success.svg" alt="Status: Active"/>
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen.svg" alt="Zero Dependencies"/>
@@ -41,7 +41,7 @@
 - Polls every 30 seconds
 - Detects usage/rate limit errors
 - Extracts reset times from error messages
-- 2-hour max wait cap (prevents stale errors)
+- One-minute buffer after reset and five-minute retries
 
 </td>
 </tr>
@@ -49,7 +49,7 @@
 <td width="50%">
 
 ### 🔄 Automatic Resume
-- Codex: `codex queue --resume`
+- Codex: local app-server WebSocket (`thread/resume`, then `turn/start`)
 - OpenCode: `opencode --continue`
 - Claude: `claude --resume <session>`
 
@@ -72,15 +72,17 @@
   <img src="assets/architecture.svg" alt="Architecture Diagram" width="800"/>
 </p>
 
-1. **Monitor** — Daemon polls tool databases/logs every 30 seconds
-2. **Detect** — Identifies rate limit errors from the last 5 minutes
-3. **Wait** — Extracts reset time and sleeps until then (max 2h)
-4. **Resume** — Automatically continues the session via CLI
+1. **Monitor** — Scan local data every 30 seconds for limit errors from the past hour.
+2. **Schedule** — Persist a separate deadline per session, one minute after the reported reset. Keep scanning other sessions while waiting.
+3. **Resume** — On the first poll at or after the deadline, submit a Codex turn or run the relevant CLI. A newer Codex turn cancels the old request.
+4. **Retry** — Retry a failed launch, missing Codex turn or renewed Codex usage limit after five minutes, up to ten attempts per incident. A reset reported within the preceding five minutes also triggers a five-minute delay from the error.
+
+Codex verification uses the local thread history. Claude and OpenCode rely on CLI exit status. A timeout or nonzero exit schedules another attempt.
 
 ## 📦 Installation
 
 ### Prerequisites
-- Python 3.7+ (stdlib only, **zero dependencies**)
+- Python 3.9+ (stdlib only, **zero dependencies**)
 - Codex CLI and/or OpenCode and/or Claude Code installed
 - systemd (for service mode)
 
@@ -149,52 +151,17 @@ DEFAULT_POLL_INTERVAL = 30
 # Default wait time when reset time not in error (minutes)
 DEFAULT_WAIT_MINUTES = 60
 
-# Safety limit to prevent infinite loops
-MAX_CONSECUTIVE_WAITS = 10
+RESET_BUFFER = 60
+RETRY_INTERVAL = 5 * 60
+MAX_ATTEMPTS = 10
 
-# Absolute maximum wait time (seconds)
-MAX_WAIT_SECONDS = 7200  # 2 hours
+# Use the default wait if the calculated reset exceeds 26 hours
+MAX_WAIT_SECONDS = 26 * 60 * 60
 ```
 
 ### State File
 
-The daemon tracks continued sessions in `~/.local/state/auto-continue-daemon.json`:
-
-```json
-{
-  "continued_sessions": {
-    "codex:01a1bb89-...": {
-      "tool": "codex",
-      "session_id": "01a1bb89-...",
-      "turn_id": "01a1bb90-...",
-      "continued_at": "2026-11-09T21:30:00",
-      "wait_seconds": 3600
-    },
-    "claude:abc123...": {
-      "tool": "claude",
-      "session_id": "abc123...",
-      "turn_id": "1751911200",
-      "continued_at": "2026-11-10T10:15:00",
-      "wait_seconds": 3600
-    }
-  }
-}
-```
-
-## 📝 Example Log Output
-
-```
-2026-11-09 21:30:37 [INFO] Starting auto-continue daemon (poll every 30s)
-2026-11-09 21:30:37 [INFO] Monitoring Codex: /home/dev/.codex/thread_history_1.sqlite
-2026-11-09 21:30:37 [INFO] Monitoring OpenCode: /home/dev/.local/share/opencode/log/opencode.log
-2026-11-09 21:30:37 [INFO] Monitoring Claude: /home/dev/.claude/projects
-2026-11-09 21:35:15 [INFO] Codex: rate limit detected in session 'Fix tests' (01a1bb89...)
-2026-11-09 21:35:15 [INFO] Reset time: 7:54 PM (19:54:00). Waiting 3600s (60m0s)
-2026-11-09 21:35:15 [INFO] Sleeping for 3600s...
-2026-11-09 22:35:15 [INFO] Codex: queueing continue for thread 01a1bb89...
-2026-11-09 22:35:16 [INFO] Codex: successfully queued continue message
-2026-11-09 22:35:16 [INFO] Codex: auto-continue completed for session 'Fix tests'
-```
+The daemon saves pending jobs and attempt counts in `~/.local/state/auto-continue-daemon.json` under `pending`. The `continued_sessions` entries record the last handled event and its outcome per session. Restarting the daemon preserves deadlines and retry counts.
 
 ## 🔧 Supported Tools
 
@@ -252,15 +219,9 @@ ls -lh ~/.claude/projects/
 ./daemon.py --log-level DEBUG
 ```
 
-### Codex queue command failing
+### Codex resume failing
 
-```bash
-# Verify codex is in PATH
-which codex
-
-# Check thread exists
-sqlite3 ~/.codex/state_5.sqlite "SELECT id, name FROM threads WHERE id='<thread-id>';"
-```
+Check that the local Codex app-server is running and its control socket is accessible. Check the user journal for errors from `thread/resume` or `turn/start`.
 
 ### OpenCode resume failing
 
