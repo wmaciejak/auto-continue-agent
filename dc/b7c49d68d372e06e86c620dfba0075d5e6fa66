@@ -1,0 +1,25 @@
+README.md
+  s_37fb2a4306f154::t_96e7655bb58b31 12,44,52,75-80,85,154-156,158-159,164,222,224
+test_daemon.py
+  s_37fb2a4306f154::t_a9e5c287d5652f 1-112
+daemon.py
+  s_37fb2a4306f154::t_96e7655bb58b31 32,108-110
+  s_37fb2a4306f154::t_c485790640f53f 61-63,107,118,127,145,155-156,196,200-204,263,279-281,283-284,287-289,291-298,419,426-427,608,615-616,627-651,654-662,665-670,672-676,679-702,704-710,713,716-731,735-736,739-742
+  s_37fb2a4306f154::t_a9e5c287d5652f 677-678,711-712
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dcb7c49d68d372e06e86c620dfba0075d5e6fa66",
+  "prompts": {},
+  "sessions": {
+    "s_37fb2a4306f154": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a275-92bd-7642-8c6c-4b0c601addd8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Wojciech Maciejak <4128525+wmaciejak@users.noreply.github.com>"
+    }
+  }
+}
